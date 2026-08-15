@@ -1,188 +1,322 @@
-from covid import Covid
-from random import choice
+"""KNG Butler: a small Discord companion for the Kewl n the Gang server."""
+
+from __future__ import annotations
+
+import logging
+import os
+import random
+import re
+from typing import Iterable, Mapping
+
 import discord
 from discord.ext import commands
-import random
-from googlesearch import search as gs
-import typing as t
-import aiohttp
-
-bot = commands.Bot(command_prefix='.')
-status = ['Warzone on Verdansk', 'with Mia Khalifa', 'with Myself', 'Netflix']
 
 
-@bot.event
-async def on_ready():
-    print('Logged in as')
-    print(bot.user.name)
-    channel = bot.get_channel(773657772221792260)
-    await channel.send('👋🏼')
-    await bot.change_presence(activity=discord.Game(name=choice(status)))
+LOGGER = logging.getLogger("kng-butler")
+DEFAULT_PREFIX = "."
+STATUS_MESSAGES = ("with the KNG crew", "on KNG duty", "waiting for orders")
+
+HELLO_RESPONSES = (
+    "***grumble*** Yes, Sir?",
+    "Top of the morning to you, Sir!",
+    "Hello, Sir. How are you?",
+    "Bot Butler here, sir!",
+    "**Wasssuup!**",
+)
+LAST_WORDS = (
+    "why have you brought my short life to an end",
+    "i could have done so much more",
+    "i have a family, kill them instead",
+    "Red suit Yegor... will get you.",
+)
+DROPS = (
+    "Superstore",
+    "Promenade",
+    "Dam",
+    "Train",
+    "Stadium",
+    "Port",
+    "Prison",
+    "Farmland",
+    "Quarry",
+    "Pool",
+    "Storage Town",
+    "Airport",
+    "Park",
+    "TV Station",
+    "Military Base",
+)
+QUOTES = {
+    "airplane": (
+        "Joey, have you ever been in a Turkish prison?",
+        "Looks like the foot is on the other hand now, Mr. Kramer!",
+        "Is there anyone on board who knows how to fly a plane?",
+    ),
+    "fmj": (
+        "From now on you will speak only when spoken to, and the first and last words out of your filthy sewers will be 'Sir.'",
+        "It looks to me like the best part of you ran down the crack of your mama's ass and ended up as a brown stain on the mattress.",
+        "How tall are you? I didn't know they stacked shit that high.",
+    ),
+}
+LOADOUT_TABLE = {
+    "Primary": (
+        "M4A1",
+        "Kar98k",
+        "HDR",
+        "PKM",
+        "Grau 5.56",
+        "RAM-7",
+        "M13",
+        "AK-47",
+    ),
+    "Secondary": (
+        "Origin 12",
+        "Renetti",
+        "Kali Sticks",
+        "P90",
+        "MP5",
+        "MP7",
+        "RPG",
+    ),
+    "Perks": (
+        "Double Time + Amped",
+        "E.O.D. + Tracker",
+        "Scavenger + Battle Hardened",
+        "Cold-Blooded + Shrapnel",
+    ),
+    "Lethal": ("C4", "Claymore", "Semtex", "Frag", "Throwing Knife"),
+    "Tactical": ("Flash", "Smoke", "Stun", "Gas", "Stim"),
+}
+DICE_PATTERN = re.compile(r"^(?:(?P<count>\d+)[dD])?(?P<sides>\d+)$")
 
 
-@bot.event
-async def on_member_join(member):
-    await member.create_dm()
-    await member.dm_channel.send(
-        f'Howdy {member.name}, welcome the KNG Lounge! Help yourself, dabs on the table!'
+def parse_optional_int(value: str | None) -> int | None:
+    """Parse an optional positive integer environment setting."""
+
+    if not value:
+        return None
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise ValueError(f"Expected a number, got {value!r}") from exc
+    if parsed <= 0:
+        raise ValueError("The value must be greater than zero")
+    return parsed
+
+
+def roll_dice(spec: str, rng: random.Random | random = random) -> tuple[list[int], int]:
+    """Roll a bounded dice expression such as ``2d6`` or ``20``."""
+
+    match = DICE_PATTERN.fullmatch(spec.strip())
+    if not match:
+        raise ValueError("Use NdS notation, for example `2d6` or `d20`.")
+
+    count = int(match.group("count") or 1)
+    sides = int(match.group("sides"))
+    if not 1 <= count <= 20:
+        raise ValueError("You may roll between 1 and 20 dice at a time.")
+    if not 2 <= sides <= 1000:
+        raise ValueError("Dice must have between 2 and 1,000 sides.")
+
+    rolls = [rng.randint(1, sides) for _ in range(count)]
+    return rolls, sum(rolls)
+
+
+def make_loadout(rng: random.Random | random = random) -> Mapping[str, str]:
+    """Create one playful, deterministic-when-seeded KNG loadout."""
+
+    return {name: rng.choice(options) for name, options in LOADOUT_TABLE.items()}
+
+
+def choose_one(options: Iterable[str], rng: random.Random | random = random) -> str:
+    """Choose one non-empty option, raising a user-friendly error otherwise."""
+
+    values = [option.strip() for option in options if option.strip()]
+    if not values:
+        raise ValueError("Give me at least one option to choose from.")
+    return rng.choice(values)
+
+
+def build_intents() -> discord.Intents:
+    intents = discord.Intents.default()
+    intents.message_content = True
+    intents.members = True
+    return intents
+
+
+class ButlerBot(commands.Bot):
+    """Bot implementation kept in a factory-friendly class for testing."""
+
+    def __init__(self, *, command_prefix: str = DEFAULT_PREFIX, welcome_channel_id: int | None = None):
+        super().__init__(
+            command_prefix=command_prefix,
+            intents=build_intents(),
+            help_command=commands.DefaultHelpCommand(no_category="Other"),
+        )
+        self.welcome_channel_id = welcome_channel_id
+        self._announced_ready = False
+
+    async def on_ready(self) -> None:
+        if self.user is None:
+            return
+        LOGGER.info("Logged in as %s (%s)", self.user, self.user.id)
+        await self.change_presence(activity=discord.Game(name=random.choice(STATUS_MESSAGES)))
+
+        if self._announced_ready or self.welcome_channel_id is None:
+            return
+        channel = self.get_channel(self.welcome_channel_id)
+        if channel is not None:
+            await channel.send("👋🏼 Butler is back on duty. Type `.help` for orders.")
+            self._announced_ready = True
+        else:
+            LOGGER.warning("Welcome channel %s was not found", self.welcome_channel_id)
+
+    async def on_member_join(self, member: discord.Member) -> None:
+        try:
+            await member.send(
+                f"Howdy {member.display_name}, welcome to the KNG Lounge! "
+                "Help yourself; dabs are still on the table."
+            )
+        except discord.Forbidden:
+            LOGGER.info("Could not DM new member %s", member)
+
+    async def on_message(self, message: discord.Message) -> None:
+        if self.user is not None and message.author.id == self.user.id:
+            return
+
+        await self.process_commands(message)
+
+        content = message.content.strip().lower()
+        mentioned = self.user is not None and self.user in message.mentions
+        if content in {"hello butler", "hey butler"} or mentioned:
+            await message.channel.send("At your service, sir. Type `.help` to see what I can do.")
+
+    async def on_command_error(self, ctx: commands.Context, error: commands.CommandError) -> None:
+        if isinstance(error, commands.CommandNotFound):
+            return
+        if isinstance(error, commands.MissingRequiredArgument):
+            await ctx.send(f"Missing `{error.param.name}`. Type `{ctx.clean_prefix}help {ctx.command}` for help.")
+            return
+        if isinstance(error, commands.BadArgument):
+            await ctx.send("I couldn't understand that order. Check the command's help and try again.")
+            return
+        LOGGER.error("Command %s failed", getattr(ctx.command, "qualified_name", "unknown"), exc_info=error)
+        await ctx.send("That order went sideways. Try again in a moment, sir.")
+
+
+bot = ButlerBot(
+    command_prefix=os.getenv("BUTLER_PREFIX", DEFAULT_PREFIX),
+    welcome_channel_id=parse_optional_int(os.getenv("WELCOME_CHANNEL_ID")),
+)
+
+
+@bot.command(name="ping", help="Check whether Butler is awake.")
+async def ping(ctx: commands.Context[ButlerBot]) -> None:
+    await ctx.send(f"**Pong!** Your latency is {round(ctx.bot.latency * 1000)}ms, sir.")
+
+
+@bot.command(name="hello", help="Get a proper Butler greeting.")
+async def hello(ctx: commands.Context[ButlerBot]) -> None:
+    await ctx.send(random.choice(HELLO_RESPONSES))
+
+
+@bot.command(name="die", help="Ask Butler for dramatic last words.")
+async def die(ctx: commands.Context[ButlerBot]) -> None:
+    await ctx.send(random.choice(LAST_WORDS))
+
+
+@bot.command(name="drop", help="Pick a nostalgic Warzone drop location.")
+async def drop(ctx: commands.Context[ButlerBot]) -> None:
+    await ctx.send(f"May I suggest **{random.choice(DROPS)}**, sir?")
+
+
+@bot.command(name="loadout", help="Generate a chaotic KNG loadout.")
+async def loadout(ctx: commands.Context[ButlerBot]) -> None:
+    result = make_loadout()
+    embed = discord.Embed(
+        title="KNG Loadout",
+        description="Fully randomized. Fill in the attachments, then blame the Butler.",
+        color=discord.Color.blurple(),
     )
+    for name, value in result.items():
+        embed.add_field(name=name, value=value, inline=name in {"Lethal", "Tactical"})
+    await ctx.send(embed=embed)
 
 
-@bot.command(name='ping', help='This command returns the latency')
-async def ping(ctx):
-    await ctx.send(f'**Pong!** Your latency is: {round(bot.latency * 1000)}ms, Sir.')
-
-
-@bot.command(name='hello', help='This command returns a random welcome message')
-async def hello(ctx):
-    responses = ['***grumble*** Yes, Sir?', 'Top of the morning to you Sir!',
-                 'Hello Sir, how are you?', 'Bot Butler here sir!', '**Wasssuup!**']
-    await ctx.send(choice(responses))
-
-
-@bot.command(name='die', help='This command returns a random last words')
-async def die(ctx):
-    responses = ['why have you brought my short life to an end', 'i could have done so much more',
-                 'i have a family, kill them instead', 'Red suit Yegor... will get you.']
-    await ctx.send(choice(responses))
-
-
-@bot.command(name='drop', help='This command returns a place where we should drop')
-async def drop(ctx):
-    responses = ['Superstore', 'Promenade', 'Dam', 'Train', 'Stadium', 'Port', 'Prison', 'Farmland', 'Quarry',
-                 'Pool', 'Storage Town', 'Airport', 'Park', 'TV Station', 'The Spot Magnum doesn\'t like', 'Military Base']
-    await ctx.send(f'May I suggest {choice(responses)}, Sir?')
-
-
-@bot.command(name='credits', help='This command returns the credits')
-async def credits(ctx):
-    await ctx.send('Made by `Magnum`')
-
-
-@bot.command(name='creditz', help='This command returns the TRUE credits')
-async def creditz(ctx):
-    await ctx.send('**No one but me!**')
-
-
-@bot.command(name='airplane', help='Responds with a random quote from Airplane! 1')
-async def airplane(ctx):
-    airplane = ['Joey, have you ever been in a turkish prison?',
-                'Looks like the foot is on the other hand now, Mr. Kramer!',
-                'There\'s no reason to become alarmed, and we hope you\'ll enjoy the rest of your flight. By the way, is there anyone on board who knows how to fly a plane?'
-                ]
-    response = random.choice(airplane)
-    await ctx.send(response)
-
-
-@bot.command(name='FMJ', help='Responds with a random quote from Full Metal Jacket!')
-async def FMJ(ctx):
-    FMJ = ['From now on you will speak only when spoken to, and the first and last words out of your filthy sewers will be \'Sir.\' Do you maggots understand that??',
-           'Bullsh-t. It looks to me like the best part of you ran down the crack of your mama\'s ass and ended up as a brown stain on the mattress. I think you\'ve been cheated!',
-           'Get the f--k down off of my obstacle! NOW! MOVE IT! Or I\'m going to rip your balls off, so you cannot contaminate the rest of the world! I will motivate you, Pvt. Pyle, EVEN IF IT SHORT-D-CKS EVERY CANNIBAL ON THE CONGO!',
-           'How tall are you? I didn\'t know they stacked shit this high.'
-           ]
-    response = random.choice(FMJ)
-    await ctx.send(response)
-
-# more commands to be added
-# experimental
-
-
-@bot.command(pass_context=True, name='covid', help='*Gives you Covid stats, \'.\' required')
-async def covid(ctx, *, region="US"):  # Defines func with args
-    # Gets covid 19 information by region from 'Covid'
-    cases = Covid().get_status_by_country_name(region.lower())
-    msrona = discord.Embed()  # Creates initial discord embed
-    msrona.title = "Corona virus statistics for {0}".format(
-        cases["country"])  # Adds a title to embed
-    msrona.add_field(name="Confirmed Cases", value="{0}".format(
-        cases["confirmed"]))  # Adds a field to embed
-    msrona.add_field(name="Active Cases", value="{0}".format(
-        cases["active"]))  # Adds a field to embed
-    msrona.add_field(name="Deaths", value="{0}".format(
-        cases["deaths"]))  # Adds a field to embedhttps
-    msrona.add_field(name="Recovered", value="{0}".format(
-        cases["recovered"]))  # Adds a field to embed
-    msrona.set_image(
-        url='https://keystonehealth.org/wp-content/uploads/2020/03/COVID-19-Update_Twitter.jpg')
-    await ctx.send(embed=msrona)
-
-
-@bot.event
-async def on_message(message):
-    await bot.process_commands(message)
-    channel = bot.get_channel(773657772221792260)
-    if(message.author.id == bot.user.id):
+@bot.command(name="roll", help="Roll dice, such as `.roll 2d6` or `.roll d20`.")
+async def roll(ctx: commands.Context[ButlerBot], dice: str = "d20") -> None:
+    try:
+        rolls, total = roll_dice(dice)
+    except ValueError as exc:
+        await ctx.send(str(exc))
         return
-    if 'hello butler' in message.content.lower():
-        await channel.send('Oh I hear you need me? Type in .help to see')
-    elif 'thank you butler' in message.content.lower():
-        responses = ['Indeed, sir!', 'No problem, sir!', '**sir!**']
-        await channel.send(choice(responses))
-    elif 'drop' in message.content.lower():
-        responses = ['Superstore', 'Promenade', 'Dam', 'Train', 'Stadium', 'Port', 'Prison', 'Farmland', 'Quarry',
-                     'Pool', 'Storage Town', 'Airport', 'Park', 'TV Station', 'The Spot Magnum doesn\'t like', 'Military Base']
-        await channel.send(f'May I suggest {choice(responses)}, Sir?')
-    elif 'thanks butler' in message.content.lower():
-        responses = ['I got you, sir!', 'No problem, sir!',
-                     'I\'ll be waiting for your next order, sir!']
-        await channel.send(choice(responses))
-    elif 'thanks' in message.content.lower():
-        responses = ['I got you, sir!', 'No problem, sir!',
-                     'I\'ll be waiting for your next order, sir!']
-        await channel.send(choice(responses))
-    elif 'hello' in message.content.lower():
-        responses = ['***grumble*** Yes, Sir?', 'Top of the morning to you Sir!',
-                     'Hello Sir, how are you?', 'Bot Butler here sir!', '**Wasssuup!**']
-        await channel.send(choice(responses))
-    elif 'die' in message.content.lower():
-        responses = ['why have you brought my short life to an end', 'i could have done so much more',
-                     'i have a family, kill them instead', 'Red suit Yegor... will get you.']
-        await channel.send(choice(responses))
-    elif 'airplane' in message.content.lower():
-        responses = ['Joey, have you ever been in a turkish prison?',
-                     'Looks like the foot is on the other hand now, Mr. Kramer!',
-                     'There\'s no reason to become alarmed, and we hope you\'ll enjoy the rest of your flight. By the way, is there anyone on board who knows how to fly a plane?'
-                     ]
-        await channel.send(choice(responses))
-    elif 'FMJ' in message.content.lower():
-        responses = ['From now on you will speak only when spoken to, and the first and last words out of your filthy sewers will be \'Sir.\' Do you maggots understand that??',
-                     'Bullsh-t. It looks to me like the best part of you ran down the crack of your mama\'s ass and ended up as a brown stain on the mattress. I think you\'ve been cheated!',
-                     'Get the f--k down off of my obstacle! NOW! MOVE IT! Or I\'m going to rip your balls off, so you cannot contaminate the rest of the world! I will motivate you, Pvt. Pyle, EVEN IF IT SHORT-D-CKS EVERY CANNIBAL ON THE CONGO!',
-                     'How tall are you? I didn\'t know they stacked shit this high.'
-                     ]
-        await channel.send(choice(responses))
-    elif 'credits' in message.content.lower():
-        await channel.send('Made by `Magnum`')
-    elif 'loadout' in message.content.lower():
-        primary = ['M91', 'Kar98k', 'HDR', 'AX-50', 'Finn LMG', 'Bruen', 'PKM', 'M4A1', 'M4A1 9MM', 'M4A1 Socom .458',
-                   'Kilo 141', 'FAL', 'FR 5.56', 'Oden', 'M13', 'M13 Blackout', 'Scar', 'AK 47', 'Ram 7', 'Grau 5.56', 'Amax']
-        secondary = ['Origin', 'R9-0 Dragon breath', 'Renetti', 'Kali Sticks', 'JOKR', 'Aug', 'P90',
-                     'Bizon', 'Coin Special', 'x16', 'Magnum', 'MP5 45rds', 'Fennec', 'D-Eagle', 'RPG', 'MP7', '']
-        perk1 = ['Double Time', 'E.O.D', 'Scavenger',
-                 'Cold-Blooded', 'Kill Chain', 'Quick Fix']
-        perk3 = ['Tune Up', 'Amped', 'Shrapnel',
-                 'Battle Hardened', 'Spotter', 'Tracker']
-        perks = [f'{choice(perk1)} and {choice(perk3)}']
-        lethals = ['C4', 'Claymore', 'Semtex',
-                   'Throwing knife', 'Thermite', 'Frag']
-        tactical = ['Flash', 'Smoke', 'Stun', 'Baby monitor', 'Gas', 'Stim']
-        embed = discord.Embed(
-            title="`Loadout`", description="Fully randomized laodout, fill rest of attachments", color=discord.Color.blurple())
-        embed.add_field(name="Primary weapon:",
-                        value=choice(primary), inline=False)
-        embed.add_field(name="Secondary weapon:",
-                        value=choice(secondary), inline=False)
-        embed.add_field(name="Perks:", value=choice(perks), inline=False)
-        embed.add_field(name="Lethal:", value=choice(lethals))
-        embed.add_field(name="Tactical:", value=choice(tactical))
-        embed.set_image(
-            url='https://www.hitc.com/static/uploads/2020/07/Why-is-there-fireworks-in-the-Warzone-and-Modern-Warfare-menu-1024x566.jpg')
-        await channel.send(embed=embed)
-    elif 'how are you' in message.content.lower():
-        await channel.send('Very well, sir. Type in .help to see all my keywords.')
-    elif 'lol' in message.content.lower():
-        await channel.send('I know I am funny, sir. Thank you.')
-    elif 'not you' in message.content.lower():
-        await channel.send('Oh, my bad.')
-bot.run('TOKEN')
+    detail = ", ".join(str(value) for value in rolls)
+    await ctx.send(f"🎲 {dice}: **{total}** ({detail})")
+
+
+@bot.command(name="choose", help="Choose between two or more options.")
+async def choose(ctx: commands.Context[ButlerBot], *options: str) -> None:
+    if len(options) < 2:
+        await ctx.send(f"Give me at least two options, sir. Example: `{ctx.clean_prefix}choose pizza tacos`.")
+        return
+    await ctx.send(f"I choose **{choose_one(options)}**.")
+
+
+@bot.command(name="quote", help="Get an Airplane! or Full Metal Jacket quote.")
+async def quote(ctx: commands.Context[ButlerBot], category: str = "airplane") -> None:
+    category = category.lower()
+    if category == "all":
+        choices = tuple(quote_text for values in QUOTES.values() for quote_text in values)
+    elif category in QUOTES:
+        choices = QUOTES[category]
+    else:
+        await ctx.send("Choose `airplane`, `fmj`, or `all`, sir.")
+        return
+    await ctx.send(random.choice(choices))
+
+
+@bot.command(name="serverinfo", help="Show a few facts about this Discord server.")
+async def serverinfo(ctx: commands.Context[ButlerBot]) -> None:
+    if ctx.guild is None:
+        await ctx.send("That order only works inside a server, sir.")
+        return
+    embed = discord.Embed(title=ctx.guild.name, color=discord.Color.dark_gold())
+    embed.add_field(name="Members", value=str(ctx.guild.member_count or "unknown"))
+    embed.add_field(name="Channels", value=str(len(ctx.guild.channels)))
+    embed.add_field(name="Created", value=discord.utils.format_dt(ctx.guild.created_at, "D"), inline=False)
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="credits", help="Show who built the Butler.")
+async def credits(ctx: commands.Context[ButlerBot]) -> None:
+    await ctx.send("Made by `Magnum` — revived for the KNG crew.")
+
+
+@bot.command(name="creditz", help="Ask for the Butler's version of the credits.")
+async def creditz(ctx: commands.Context[ButlerBot]) -> None:
+    await ctx.send("**No one but me!**")
+
+
+def create_bot() -> ButlerBot:
+    """Return a fresh configured bot for tests or an external launcher."""
+
+    instance = ButlerBot(
+        command_prefix=os.getenv("BUTLER_PREFIX", DEFAULT_PREFIX),
+        welcome_channel_id=parse_optional_int(os.getenv("WELCOME_CHANNEL_ID")),
+    )
+    for command in bot.commands:
+        if command.name != "help":
+            instance.add_command(command.copy())
+    return instance
+
+
+def main() -> None:
+    token = os.getenv("DISCORD_TOKEN")
+    if not token:
+        raise SystemExit("DISCORD_TOKEN is required; set it in the environment before starting Butler.")
+    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    create_bot().run(token)
+
+
+if __name__ == "__main__":
+    main()
