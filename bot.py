@@ -87,7 +87,7 @@ LOADOUT_TABLE = {
     "Lethal": ("C4", "Claymore", "Semtex", "Frag", "Throwing Knife"),
     "Tactical": ("Flash", "Smoke", "Stun", "Gas", "Stim"),
 }
-DICE_PATTERN = re.compile(r"^(?:(?P<count>\d+)[dD])?(?P<sides>\d+)$")
+DICE_PATTERN = re.compile(r"^(?:(?P<count>\d*)[dD])?(?P<sides>\d+)$")
 
 
 def parse_optional_int(value: str | None) -> int | None:
