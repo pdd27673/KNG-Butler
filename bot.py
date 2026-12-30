@@ -166,7 +166,7 @@ class ButlerBot(commands.Bot):
             return
         channel = self.get_channel(self.welcome_channel_id)
         if channel is not None:
-            await channel.send("👋🏼 Butler is back on duty. Type `.help` for orders.")
+            await channel.send(f"👋🏼 Butler is back on duty. Type `{self.command_prefix}help` for orders.")
             self._announced_ready = True
         else:
             LOGGER.warning("Welcome channel %s was not found", self.welcome_channel_id)
@@ -189,7 +189,7 @@ class ButlerBot(commands.Bot):
         content = message.content.strip().lower()
         mentioned = self.user is not None and self.user in message.mentions
         if content in {"hello butler", "hey butler"} or mentioned:
-            await message.channel.send("At your service, sir. Type `.help` to see what I can do.")
+            await message.channel.send(f"At your service, sir. Type `{self.command_prefix}help` to see what I can do.")
 
     async def on_command_error(self, ctx: commands.Context, error: commands.CommandError) -> None:
         if isinstance(error, commands.CommandNotFound):
